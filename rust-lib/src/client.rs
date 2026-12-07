@@ -324,6 +324,13 @@ mod tests {
         Err("protocolRequest: dial failed".into())
     }
 
+    fn read_timed_out(_: &SponsorRequest) -> Result<SponsorResponse, String> {
+        Err(
+            "protocolRequest: read failed: Failed to read LP from stream: timeout (355000ms limit)"
+                .into(),
+        )
+    }
+
     #[test]
     fn bad_arguments_are_refused_before_any_io() {
         lp::fake::install(Box::new(|_, m, _| Err(format!("unscripted {m}"))));
@@ -486,6 +493,17 @@ mod tests {
             json!({
                 "kind": "no_provider",
                 "error": "no allocator granted and none is configured: A: protocolRequest: dial failed",
+            })
+        );
+
+        scripted(1, advertising("A", ""), read_timed_out);
+        assert_eq!(
+            request(&discovering(&json!({}))).unwrap_err(),
+            json!({
+                "kind": "unconfirmed",
+                "reason": "timeout",
+                "unconfirmed": true,
+                "error": "A: protocolRequest: read failed: Failed to read LP from stream: timeout (355000ms limit)",
             })
         );
         lp::fake::install(Box::new(|_, m, _| Err(format!("{m}: libp2p down"))));
