@@ -1,6 +1,6 @@
 {
   "name": "membership_allocation_client_module",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "RLN membership allocation client: requests a membership from an allocator over a libp2p node of its own, with auth produced by pluggable auth_vector modules",
   "author": "Logos",
   "type": "core",

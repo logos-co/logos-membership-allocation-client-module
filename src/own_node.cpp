@@ -255,7 +255,7 @@ Reply await(const char* what, int64_t wait_ms, Submit&& submit) {
         return failure(std::string(what) + " (ret=" + std::to_string(submitted) + ")");
     }
     if (future.wait_for(std::chrono::milliseconds(wait_ms)) != std::future_status::ready) {
-        return failure(std::string(what) + ": timeout");
+        return failure(std::string(what) + ": timeout (" + std::to_string(wait_ms) + "ms limit)");
     }
     Reply reply = future.get();
     if (!reply.ok) reply.error = std::string(what) + ": " + reply.error;
