@@ -102,7 +102,7 @@ impl MembershipAllocationClientModule for AllocationClient {
     }
 
     fn on_context_ready(&mut self, ctx: &RustModuleContext) {
-        lp::init(&[]);
+        lp::init_as("membership_allocation_client_module", &[]);
         node::install(&ctx.instance_persistence_path);
     }
 }
