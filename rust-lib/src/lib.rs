@@ -36,9 +36,11 @@ pub trait MembershipAllocationClientModule: Send + 'static {
     /// allocator read the request; discovery says why: unavailable,
     /// not_joined or none_advertising), refused (an allocator refused;
     /// reason is its code), not_submitted (authorised, nothing reached the
-    /// chain), unconfirmed (submitted, may still land; `unconfirmed: true`),
-    /// failed (a reply that could not be used). allocatorPeerId and
-    /// discovered name the allocator whose own reply ended the request.
+    /// chain), unconfirmed (submitted or stream read failed after write, may
+    /// still land; `unconfirmed: true`, `reason` is `timeout` or `read_failed`
+    /// on a transport read failure), failed (a reply that could not be used).
+    /// allocatorPeerId and discovered name the allocator whose own reply ended
+    /// the request.
     fn request(&mut self, args_json: String) -> String;
     /// The allocators currently advertising a (registry, authType) pair
     /// through libp2p service discovery. Args
@@ -100,7 +102,7 @@ impl MembershipAllocationClientModule for AllocationClient {
     }
 
     fn on_context_ready(&mut self, ctx: &RustModuleContext) {
-        lp::init(&[]);
+        lp::init_as("membership_allocation_client_module", &[]);
         node::install(&ctx.instance_persistence_path);
     }
 }
