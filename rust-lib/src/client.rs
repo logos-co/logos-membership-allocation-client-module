@@ -43,36 +43,41 @@ impl ClientAction for Membership<'_> {
     }
 }
 
-fn failed(kind: &str, error: impl Into<String>) -> Value {
+pub(crate) fn failed(kind: &str, error: impl Into<String>) -> Value {
     json!({ "kind": kind, "error": error.into() })
 }
 
-fn invalid(error: impl Into<String>) -> Value {
+pub(crate) fn invalid(error: impl Into<String>) -> Value {
     failed("invalid_request", error)
 }
 
-fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
-fn bootstrap_peers(args: &Value) -> Result<Vec<String>, Value> {
-    match args.get("bootstrapPeers") {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(peers)) => peers
+pub(crate) fn multiaddrs(args: &Value, key: &str) -> Result<Option<Vec<String>>, Value> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(addrs)) => addrs
             .iter()
-            .map(|peer| {
-                peer.as_str()
+            .map(|addr| {
+                addr.as_str()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
-                    .ok_or_else(|| invalid("bootstrapPeers must be multiaddr strings"))
+                    .ok_or_else(|| invalid(format!("{key} must be multiaddr strings")))
             })
-            .collect(),
-        Some(_) => Err(invalid("bootstrapPeers must be an array")),
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+        Some(_) => Err(invalid(format!("{key} must be an array"))),
     }
+}
+
+pub(crate) fn bootstrap_peers(args: &Value) -> Result<Vec<String>, Value> {
+    multiaddrs(args, "bootstrapPeers").map(Option::unwrap_or_default)
 }
 
 pub fn discover(args_json: &str) -> Result<Value, Value> {
@@ -119,11 +124,32 @@ pub fn request(args_json: &str) -> Result<Value, Value> {
             "request needs discover or allocatorPeerId+allocatorMultiaddr",
         ));
     }
+    let found = match a.get("candidates") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(listed)) if !listed.is_empty() => Some(
+            listed
+                .iter()
+                .map(engine::Candidate::from_json)
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| invalid("candidates must be {peerId, addrs} objects"))?,
+        ),
+        Some(_) => return Err(invalid("candidates must be a non-empty array")),
+    };
+    if found.is_some() && !discover {
+        return Err(invalid(
+            "candidates come from discovery: they need discover",
+        ));
+    }
     let peers = bootstrap_peers(&a)?;
     let registry = match text(&a, "config") {
         Some(c) => Some(canonical_account(c).map_err(|e| invalid(format!("config: {e}")))?),
         None => None,
     };
+    if found.is_some() && registry.is_none() {
+        return Err(invalid(
+            "candidates need config (the registry they were discovered for)",
+        ));
+    }
     if discover && registry.is_none() && configured.is_none() {
         return Err(invalid(
             "discovery needs config (the registry); name one or configure allocatorPeerId+allocatorMultiaddr",
@@ -167,6 +193,7 @@ pub fn request(args_json: &str) -> Result<Value, Value> {
         configured,
         spread: commitment_bytes[0] as usize,
         bootstrap_peers: &peers,
+        found: found.as_deref(),
     };
     engine::request(
         &Membership {
@@ -381,6 +408,26 @@ mod tests {
                 json!({ "authType": "t", "authPayload": "zz" }),
                 "authPayload hex",
             ),
+            (
+                json!({ "candidates": [{ "peerId": "A", "addrs": ["/m"] }] }),
+                "they need discover",
+            ),
+            (
+                json!({ "discover": true, "candidates": "A" }),
+                "candidates must be a non-empty array",
+            ),
+            (
+                json!({ "discover": true, "candidates": [] }),
+                "candidates must be a non-empty array",
+            ),
+            (
+                json!({ "discover": true, "candidates": [{ "peerId": "A" }] }),
+                "candidates must be {peerId, addrs} objects",
+            ),
+            (
+                json!({ "discover": true, "candidates": [{ "peerId": "A", "addrs": ["/m"] }] }),
+                "candidates need config",
+            ),
         ] {
             let f = request(&args(&extra)).unwrap_err();
             assert_eq!(f["kind"], "invalid_request", "{extra}: {f}");
@@ -440,6 +487,23 @@ mod tests {
         assert_eq!(
             request(&args(&json!({}))).unwrap()["config_account"],
             registry()
+        );
+        lp::fake::clear();
+    }
+
+    #[test]
+    fn candidates_of_a_discover_reply_are_asked_without_a_lookup() {
+        scripted(1, advertising("X", "peer-any"), granting);
+        let candidates = json!([{ "peerId": "A", "addrs": ["/ip4/127.0.0.1/tcp/1"] }]);
+        let granted = request(&discovering(
+            &json!({ "authType": "peer-any", "candidates": candidates }),
+        ))
+        .unwrap();
+        assert_eq!(granted["allocatorPeerId"], "A");
+        assert_eq!(granted["discovered"], true);
+        assert_eq!(
+            lp::fake::methods(),
+            ["createNode", "start", "protocolRequest"]
         );
         lp::fake::clear();
     }

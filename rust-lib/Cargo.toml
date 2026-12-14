@@ -1,6 +1,6 @@
 [package]
 name = "membership_allocation_client_module"
-version = "0.3.5"
+version = "0.4.0"
 edition = "2021"
 
 [workspace]
@@ -15,15 +15,16 @@ panic = "abort"
 [dependencies]
 serde_json = "1"
 hex = "0.4"
-membership_allocation_action = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "ff72bebfc42d7217a8208ceb7e0d6e753dfb3e30" }
-paymaster_client = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "ff72bebfc42d7217a8208ceb7e0d6e753dfb3e30" }
-paymaster_lp = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "ff72bebfc42d7217a8208ceb7e0d6e753dfb3e30" }
-paymaster_wire = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "ff72bebfc42d7217a8208ceb7e0d6e753dfb3e30" }
+membership_allocation_action = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "b3183e21140f99b588d78cb227fa4b7ea937c99e" }
+paymaster_client = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "b3183e21140f99b588d78cb227fa4b7ea937c99e" }
+paymaster_lp = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "b3183e21140f99b588d78cb227fa4b7ea937c99e" }
+paymaster_wire = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "b3183e21140f99b588d78cb227fa4b7ea937c99e" }
+rln_zone_query = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "b3183e21140f99b588d78cb227fa4b7ea937c99e", default-features = false, features = ["client"] }
 logos-rust-sdk = { path = "../logos-rust-sdk-src" }
 
 [dev-dependencies]
-auth_vector = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "ff72bebfc42d7217a8208ceb7e0d6e753dfb3e30" }
-paymaster_lp = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "ff72bebfc42d7217a8208ceb7e0d6e753dfb3e30", features = ["test-fake"] }
+auth_vector = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "b3183e21140f99b588d78cb227fa4b7ea937c99e" }
+paymaster_lp = { git = "https://github.com/logos-co/logos-membership-allocation-crates", rev = "b3183e21140f99b588d78cb227fa4b7ea937c99e", features = ["test-fake"] }
 
 [lints.rust]
 unused_lifetimes = "warn"

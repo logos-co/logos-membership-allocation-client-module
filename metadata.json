@@ -1,10 +1,11 @@
 {
   "name": "membership_allocation_client_module",
-  "version": "0.3.5",
-  "description": "RLN membership allocation client: requests a membership from an allocator over a libp2p node of its own, with auth produced by pluggable auth_vector modules",
+  "version": "0.4.0",
+  "description": "RLN membership allocation client: requests a membership from an allocator over a libp2p node of its own, with auth produced by pluggable auth_vector modules, and asks RLN zone services for a registry's valid roots and Merkle proofs through the same node",
   "author": "Logos",
   "type": "core",
   "interface": "cdylib",
+  "concurrency": "multi",
   "category": "blockchain",
   "main": "membership_allocation_client_module_plugin",
   "dependencies": [],
