@@ -255,7 +255,7 @@ Reply await(const char* what, int64_t wait_ms, Submit&& submit) {
         return failure(std::string(what) + " (ret=" + std::to_string(submitted) + ")");
     }
     if (future.wait_for(std::chrono::milliseconds(wait_ms)) != std::future_status::ready) {
-        return failure(std::string(what) + ": timeout");
+        return failure(std::string(what) + ": timeout (" + std::to_string(wait_ms) + "ms limit)");
     }
     Reply reply = future.get();
     if (!reply.ok) reply.error = std::string(what) + ": " + reply.error;
@@ -422,8 +422,11 @@ public:
         size_t closed = 0;
         for (const auto& seen : peers.value) {
             const std::string peer = seen.get<std::string>();
-            if (advertisers.count(peer) || kept(peer)) continue;
+            if (advertisers.count(peer)) continue;
             if (walking()) break;
+            // A request that starts asking this peer waits for the disconnect, then dials anew.
+            std::lock_guard<std::mutex> keeping(m_keep_lock);
+            if (m_bootstrap.count(peer) > 0 || m_asking.count(peer) > 0) continue;
             const Reply gone = with_context("Failed to disconnect", kCallWaitMs,
                                             [&](LibP2PCtx* ctx, Promise* p) {
                                                 return libp2p_ctx_disconnect(
@@ -550,11 +553,6 @@ private:
         std::string m_peer;
     };
 
-    bool kept(const std::string& peer) {
-        std::lock_guard<std::mutex> keeping(m_keep_lock);
-        return m_bootstrap.count(peer) > 0 || m_asking.count(peer) > 0;
-    }
-
     uint64_t walk_started() {
         std::lock_guard<std::mutex> counting(m_walk_lock);
         ++m_walks;
@@ -606,6 +604,7 @@ private:
     std::mutex m_walk_lock;
     uint64_t m_generation = 0;
     int m_walks = 0;
+    // Held across one disconnect in close_idle; Nim's threads never take it.
     std::mutex m_keep_lock;
     std::set<std::string> m_bootstrap;
     std::multiset<std::string> m_asking;

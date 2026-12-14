@@ -82,6 +82,7 @@
                 --trait MembershipAllocationClientModule --module-name ${meta.name} --module-version ${meta.version} \
                 -o "$gen/${meta.name}.lidl"
               logos-lidl-gen "$gen/${meta.name}.lidl" --provider --no-trait \
+                --concurrency ${meta.concurrency or "single"} \
                 --protocol-version ${protocolVersion} \
                 -o "$gen/provider_gen.rs"
               echo "staging the SDK source at logos-rust-sdk-src/ ..."

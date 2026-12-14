@@ -380,6 +380,43 @@ mod tests {
     }
 
     #[test]
+    fn a_call_held_in_the_node_neither_blocks_another_nor_lets_the_node_be_recreated() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (entered_tx, release_rx) = (StdMutex::new(entered_tx), StdMutex::new(release_rx));
+        let calls: Calls = Arc::default();
+        let seen = Arc::clone(&calls);
+        let shim: Shim = Arc::new(move |method, args, wait_ms| {
+            seen.lock()
+                .unwrap()
+                .push((method.to_owned(), args.clone(), wait_ms));
+            if method == "discoLookup" {
+                entered_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Ok(Value::Null)
+        });
+        let keeper = Arc::new(Mutex::new(Keeper::new(shim, None)));
+        create_with(&keeper, &["A"]).unwrap();
+
+        let walking = {
+            let keeper = Arc::clone(&keeper);
+            std::thread::spawn(move || call(&keeper, "discoLookup", &json!(["s", ""]), 0))
+        };
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        call(&keeper, "peerInfo", &json!([]), 0).unwrap();
+        create_with(&keeper, &["B"]).unwrap();
+        assert_eq!(methods(&calls), ["createNode", "discoLookup", "peerInfo"]);
+
+        release_tx.send(()).unwrap();
+        walking.join().unwrap().unwrap();
+        create_with(&keeper, &["B"]).unwrap();
+        assert_eq!(methods(&calls)[3..], ["destroyNode", "createNode"]);
+    }
+
+    #[test]
     fn a_node_whose_teardown_failed_is_created_again() {
         let (keeper, calls) = recording_with(None, true);
         create_with(&keeper, &["A"]).unwrap();

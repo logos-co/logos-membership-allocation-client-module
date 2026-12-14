@@ -1,6 +1,7 @@
 #include <logos_test.h>
 #include <plugin.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -211,5 +212,94 @@ LOGOS_TEST(a_loopback_only_client_node_finds_an_advertiser_and_gets_its_reply) {
 
     LOGOS_ASSERT_TRUE(bystander.stop().success);
     LOGOS_ASSERT_TRUE(advertiser.stop().success);
+    LOGOS_ASSERT_TRUE(registrar.stop().success);
+}
+
+// Calls reach the node from several threads at once (concurrency multi): requests to a peer
+// no lookup lists are answered while lookups walk and close idle connections.
+LOGOS_TEST(requests_are_answered_while_lookups_walk_on_another_thread) {
+    Libp2pModuleImpl registrar(Libp2pModuleOptions{.mountServiceDiscovery = true});
+    LOGOS_ASSERT_TRUE(registrar.start().success);
+    LOGOS_ASSERT_TRUE(registrar.discoStart().success);
+    const Peer at_registrar = identity(registrar);
+
+    Libp2pModuleOptions options{.mountServiceDiscovery = true};
+    options.bootstrapNodes = {{at_registrar.id, at_registrar.addrs}};
+    Libp2pModuleImpl server(options);
+    LOGOS_ASSERT_TRUE(server.start().success);
+    LOGOS_ASSERT_TRUE(server.discoStart().success);
+    LOGOS_ASSERT_TRUE(server.connectPeer(at_registrar.id, at_registrar.addrs, 5000).success);
+    LOGOS_ASSERT_TRUE(server.mountProtocol(kProto).success);
+    const Peer at_server = identity(server);
+
+    LOGOS_ASSERT_TRUE(call("createNode", node_config(at_registrar, "")).value("success", false));
+    LOGOS_ASSERT_TRUE(call("start", json::array()).value("success", false));
+    LOGOS_ASSERT_TRUE(joined());
+    LOGOS_ASSERT_TRUE(call("discoRegisterInterest", json::array({kService})).value("success", false));
+
+    constexpr int kRequests = 8;
+    std::atomic<bool> walking{true};
+    std::atomic<int> lookups{0};
+    std::atomic<int> lookups_failed{0};
+    std::thread walker([&] {
+        while (walking.load()) {
+            const json reply = call("discoLookup", json::array({kService, ""}));
+            ++lookups;
+            if (!reply.value("success", false)) ++lookups_failed;
+        }
+    });
+    std::thread serving([&] {
+        for (int i = 0; i < kRequests; ++i) {
+            const auto accepted =
+                server.protocolAcceptStream(json{{"proto", kProto}, {"timeoutMs", 20000}}.dump());
+            if (!accepted.success) return;
+            const json stream = accepted.value["streamId"];
+            const auto read =
+                server.streamReadLpJson(json{{"streamId", stream}, {"timeoutMs", 10000}}.dump());
+            const std::string asked =
+                read.success ? base64Decode(read.value["dataB64"].get<std::string>()) : "";
+            const std::string answer = "granted:" + asked;
+            server.streamWriteLpJson(
+                json{{"streamId", stream},
+                     {"dataB64", base64Encode(std::vector<uint8_t>(answer.begin(), answer.end()))}}
+                    .dump());
+            server.streamCloseJson(json{{"streamId", stream}}.dump());
+            server.streamReleaseJson(json{{"streamId", stream}}.dump());
+        }
+    });
+
+    for (int i = 0; i < 100 && lookups.load() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    const int lookups_before = lookups.load();
+    int answered = 0;
+    for (int i = 0; i < kRequests; ++i) {
+        const std::string question = "membership " + std::to_string(i);
+        const json reply = call(
+            "protocolRequest",
+            json{{"peerId", at_server.id},
+                 {"multiaddrs", at_server.addrs},
+                 {"proto", kProto},
+                 {"requestB64",
+                  base64Encode(std::vector<uint8_t>(question.begin(), question.end()))},
+                 {"timeoutMs", 10000}});
+        if (reply.value("success", false) &&
+            base64Decode(reply["value"]["responseB64"].get<std::string>()) == "granted:" + question) {
+            ++answered;
+        }
+    }
+    const int lookups_during = lookups.load() - lookups_before;
+    serving.join();
+    walking.store(false);
+    walker.join();
+    std::fprintf(stderr, "%d of %d requests answered while %d lookups ended (%d failed of %d)\n",
+                 answered, kRequests, lookups_during, lookups_failed.load(), lookups.load());
+    LOGOS_ASSERT_TRUE(answered == kRequests);
+    LOGOS_ASSERT_TRUE(lookups_before > 0);
+    LOGOS_ASSERT_TRUE(lookups_during > 0);
+    LOGOS_ASSERT_TRUE(lookups_failed.load() == 0);
+
+    LOGOS_ASSERT_TRUE(call("destroyNode", json::array()).value("success", false));
+    LOGOS_ASSERT_TRUE(server.stop().success);
     LOGOS_ASSERT_TRUE(registrar.stop().success);
 }
