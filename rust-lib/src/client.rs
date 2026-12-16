@@ -293,6 +293,7 @@ mod tests {
             message: message.map(str::to_owned),
             result: None,
             code: None,
+            retryable: None,
         }
     }
 
@@ -517,6 +518,8 @@ mod tests {
                 "kind": "refused",
                 "reason": "credential_used",
                 "error": "credential already used: x",
+                "certainty": "not_submitted",
+                "retryable": false,
                 "allocatorPeerId": "G",
                 "discovered": false,
             })
@@ -533,6 +536,8 @@ mod tests {
             json!({
                 "kind": "unconfirmed",
                 "error": "A: not on chain",
+                "certainty": "unknown",
+                "retryable": true,
                 "allocatorPeerId": "A",
                 "discovered": true,
                 "unconfirmed": true,
@@ -557,6 +562,8 @@ mod tests {
             json!({
                 "kind": "no_provider",
                 "error": "no allocator granted and none is configured: A: protocolRequest: dial failed",
+                "certainty": "not_submitted",
+                "retryable": true,
             })
         );
 
@@ -567,6 +574,8 @@ mod tests {
                 "kind": "unconfirmed",
                 "reason": "timeout",
                 "unconfirmed": true,
+                "certainty": "unknown",
+                "retryable": true,
                 "error": "A: protocolRequest: read failed: Failed to read LP from stream: timeout (355000ms limit)",
             })
         );
