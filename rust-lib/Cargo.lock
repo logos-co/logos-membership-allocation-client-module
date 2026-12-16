@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "auth_vector"
 version = "0.3.1"
-source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=b3183e21140f99b588d78cb227fa4b7ea937c99e#b3183e21140f99b588d78cb227fa4b7ea937c99e"
+source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=fe9bf68b2dd349814fc413124418fa8e4ecfd2ba#fe9bf68b2dd349814fc413124418fa8e4ecfd2ba"
 dependencies = [
  "hex",
  "serde",
@@ -108,7 +108,7 @@ dependencies = [
 [[package]]
 name = "membership_allocation_action"
 version = "0.1.0"
-source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=b3183e21140f99b588d78cb227fa4b7ea937c99e#b3183e21140f99b588d78cb227fa4b7ea937c99e"
+source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=fe9bf68b2dd349814fc413124418fa8e4ecfd2ba#fe9bf68b2dd349814fc413124418fa8e4ecfd2ba"
 dependencies = [
  "serde_json",
 ]
@@ -137,7 +137,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "paymaster_client"
 version = "0.1.0"
-source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=b3183e21140f99b588d78cb227fa4b7ea937c99e#b3183e21140f99b588d78cb227fa4b7ea937c99e"
+source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=fe9bf68b2dd349814fc413124418fa8e4ecfd2ba#fe9bf68b2dd349814fc413124418fa8e4ecfd2ba"
 dependencies = [
  "auth_vector",
  "hex",
@@ -149,7 +149,7 @@ dependencies = [
 [[package]]
 name = "paymaster_lp"
 version = "0.1.0"
-source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=b3183e21140f99b588d78cb227fa4b7ea937c99e#b3183e21140f99b588d78cb227fa4b7ea937c99e"
+source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=fe9bf68b2dd349814fc413124418fa8e4ecfd2ba#fe9bf68b2dd349814fc413124418fa8e4ecfd2ba"
 dependencies = [
  "base64",
  "serde_json",
@@ -158,7 +158,7 @@ dependencies = [
 [[package]]
 name = "paymaster_wire"
 version = "0.1.0"
-source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=b3183e21140f99b588d78cb227fa4b7ea937c99e#b3183e21140f99b588d78cb227fa4b7ea937c99e"
+source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=fe9bf68b2dd349814fc413124418fa8e4ecfd2ba#fe9bf68b2dd349814fc413124418fa8e4ecfd2ba"
 dependencies = [
  "base58",
  "base64",
@@ -187,7 +187,7 @@ dependencies = [
 [[package]]
 name = "rln_zone_query"
 version = "0.1.0"
-source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=b3183e21140f99b588d78cb227fa4b7ea937c99e#b3183e21140f99b588d78cb227fa4b7ea937c99e"
+source = "git+https://github.com/logos-co/logos-membership-allocation-crates?rev=fe9bf68b2dd349814fc413124418fa8e4ecfd2ba#fe9bf68b2dd349814fc413124418fa8e4ecfd2ba"
 dependencies = [
  "hex",
  "paymaster_client",

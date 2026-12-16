@@ -174,9 +174,7 @@ impl MembershipAllocationClientModule for AllocationClient {
     }
 
     fn on_context_ready(&self, ctx: &RustModuleContext) {
-        // Switch to lp::init_concurrent_as("membership_allocation_client_module", &[])
-        // once logos-membership-allocation-crates@feat/zone-query is pushed and pinned.
-        lp::init_concurrent(&[]);
+        lp::init_concurrent_as("membership_allocation_client_module", &[]);
         node::install(&ctx.instance_persistence_path);
     }
 }

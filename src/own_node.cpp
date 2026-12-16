@@ -388,6 +388,7 @@ public:
     // than the other calls' fixed wait, so it waits as long as its caller does.
     Reply lookup(const std::string& service_id, const std::string& service_data,
                  int64_t wait_ms) {
+        const std::set<std::string> peers_before = connected_peer_set();
         const std::vector<uint8_t> data(service_data.begin(), service_data.end());
         LookupRequest query{};
         query.serviceId = nimffi_str(service_id.c_str());
@@ -404,13 +405,32 @@ public:
             const json peer = record.value("peerId", json());
             if (peer.is_string()) advertisers.insert(peer.get<std::string>());
         }
-        close_idle(advertisers);
+        close_idle(advertisers, &peers_before);
         return reply;
     }
 
-    // Once no walk is under way, closes every connection but those to the bootstrap
-    // peers, to `advertisers` and to peers a request is talking to. Returns how many.
-    size_t close_idle(const std::set<std::string>& advertisers) {
+    std::set<std::string> connected_peer_set() {
+        std::set<std::string> out;
+        const Reply peers = with_context("Failed to get connected peers", kCallWaitMs,
+                                         [](LibP2PCtx* ctx, Promise* p) {
+                                             return libp2p_ctx_connected_peers_any_direction(
+                                                 ctx, &onPeers, p);
+                                         });
+        if (!peers.ok || !peers.value.is_array()) return out;
+        for (const auto& seen : peers.value) {
+            if (seen.is_string()) out.insert(seen.get<std::string>());
+        }
+        return out;
+    }
+
+    // Once no walk is under way, closes every connection that was already open before
+    // the lookup except bootstrap peers, `advertisers`, and peers a request is talking to.
+    // Up to `kKadReplication` peers newly admitted during the lookup (e.g., via
+    // `admitCloserPeers` after the lookup snapshotted its search table) are spared for
+    // one lookup cycle so the next lookup can query their local registrar; if they still
+    // do not advertise, they are in `peers_before` on that next lookup and get closed.
+    size_t close_idle(const std::set<std::string>& advertisers,
+                      const std::set<std::string>* peers_before = nullptr) {
         std::lock_guard<std::mutex> releasing(m_releasing);
         if (walking()) return 0;
         const Reply peers = with_context("Failed to get connected peers", kCallWaitMs,
@@ -420,6 +440,7 @@ public:
                                          });
         if (!peers.ok || !peers.value.is_array()) return 0;
         size_t closed = 0;
+        size_t spared = 0;
         for (const auto& seen : peers.value) {
             const std::string peer = seen.get<std::string>();
             if (advertisers.count(peer)) continue;
@@ -427,6 +448,11 @@ public:
             // A request that starts asking this peer waits for the disconnect, then dials anew.
             std::lock_guard<std::mutex> keeping(m_keep_lock);
             if (m_bootstrap.count(peer) > 0 || m_asking.count(peer) > 0) continue;
+            if (peers_before != nullptr && peers_before->count(peer) == 0 &&
+                spared < static_cast<size_t>(kKadReplication)) {
+                ++spared;
+                continue;
+            }
             const Reply gone = with_context("Failed to disconnect", kCallWaitMs,
                                             [&](LibP2PCtx* ctx, Promise* p) {
                                                 return libp2p_ctx_disconnect(
@@ -437,8 +463,8 @@ public:
         if (closed > 0) {
             std::fprintf(stderr,
                          "membership_allocation_client: closed %zu of %zu connections lookups "
-                         "left open\n",
-                         closed, peers.value.size());
+                         "left open (spared %zu newly admitted)\n",
+                         closed, peers.value.size(), spared);
         }
         return closed;
     }

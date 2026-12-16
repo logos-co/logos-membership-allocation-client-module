@@ -9,18 +9,34 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use paymaster_wire::canonical_account;
-use rln_zone_query::client::{query, Answer, Deadline, Node, QueryError, ServicePeer};
-use rln_zone_query::{Head, Proof, Query, Root, Status, MAX_WINDOW_SIZE, ROOTS_WINDOW, TREE_DEPTH};
+use rln_zone_query::client::{query, Answer, Deadline, Node, QueryError, ServicePeer, ASK_SHARE};
+use rln_zone_query::{
+    Head, Proof, Query, Root, Status, HTTP_REQUEST_TIMEOUT, MAX_WINDOW_SIZE, ROOTS_WINDOW,
+    TREE_DEPTH,
+};
 use serde_json::{json, Value};
 
 use crate::client::{bootstrap_peers, failed, invalid, multiaddrs, text};
 
 /// A zone query replies within this long of the call.
-const BUDGET: Duration = Duration::from_millis(8_000);
+const BUDGET: Duration = Duration::from_millis(13_500);
 
 /// The deadline the query keeps itself, inside `BUDGET`, so that its answer reaches the call
 /// before the guard gives up on it.
-const QUERY_BUDGET: Duration = Duration::from_millis(7_500);
+const QUERY_BUDGET: Duration = Duration::from_millis(13_000);
+
+/// Minimum libp2p stream-accept and round-trip headroom above `HTTP_REQUEST_TIMEOUT`.
+const MIN_LIBP2P_MARGIN: Duration = Duration::from_millis(3_500);
+
+const _: () = assert!(
+    QUERY_BUDGET.as_millis() * ASK_SHARE.0 as u128 / ASK_SHARE.1 as u128
+        >= HTTP_REQUEST_TIMEOUT.as_millis() + MIN_LIBP2P_MARGIN.as_millis(),
+    "even a shared-budget zone ask must outlast HTTP_REQUEST_TIMEOUT + libp2p margin"
+);
+const _: () = assert!(
+    BUDGET.as_millis() > QUERY_BUDGET.as_millis(),
+    "outer BUDGET guard must exceed inner QUERY_BUDGET"
+);
 
 const LEAVES: u64 = 1 << TREE_DEPTH;
 

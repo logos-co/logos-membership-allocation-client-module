@@ -23,7 +23,7 @@ jobs:
         run: python3 tools/check-workflows.py
 
   cargo:
-    name: cargo (clippy, test)
+    name: cargo (fmt, clippy, test)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -43,6 +43,10 @@ jobs:
           cache-on-failure: true
           workspaces: rust-lib
 
+      - name: cargo fmt
+        working-directory: rust-lib
+        run: cargo fmt -- --check
+
       - name: cargo clippy
         working-directory: rust-lib
         run: cargo clippy --locked --all-targets -- -D warnings
@@ -52,7 +56,7 @@ jobs:
         run: cargo test --locked
 
   nix:
-    name: nix build (.lgx)
+    name: nix build (.lgx, node-tests)
     environment: ${{ github.ref == 'refs/heads/main' && 'public-cache' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -67,3 +71,6 @@ jobs:
 
       - name: Build the module bundle
         run: nix build .#lgx -L
+
+      - name: Run C++ node tests
+        run: nix build .#node-tests -L
