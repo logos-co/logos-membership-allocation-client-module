@@ -121,6 +121,16 @@ pub trait MembershipAllocationClientModule: Send + Sync + 'static {
     /// zone holds no membership at the leaf, or its leaf was removed); a leaf
     /// no valid root holds yet is not_ready. Timeouts as in zone_roots: 8 s.
     fn zone_merkle_proof(&self, args_json: String) -> String;
+    /// Canonical, non-superseded historical roots covering `[fromTimestampMs, toTimestampMs]`
+    /// plus `leadingWindow` prior valid roots active at `fromTimestampMs`, asked of an RLN
+    /// zone service found as in zone_roots. Args `{config, fromTimestampMs, toTimestampMs,
+    /// leadingWindow?, bootstrapPeers?, zonePeerId?, zoneMultiaddrs?}`.
+    /// `leadingWindow` is 0 to 64, default 5.
+    /// → `{roots:[{root, to_lez_block_id, from_timestamp_ms, to_timestamp_ms, has_removal,
+    ///  finalized}], truncated, slashed_secrets:[hex...], head, peer_id, discovered,
+    ///  remembered}`.
+    /// Failure shape and timeouts are as in zone_roots.
+    fn zone_roots_range(&self, args_json: String) -> String;
     fn on_context_ready(&self, _ctx: &RustModuleContext) {}
 }
 
@@ -171,6 +181,10 @@ impl MembershipAllocationClientModule for AllocationClient {
 
     fn zone_merkle_proof(&self, args_json: String) -> String {
         reply(zone::merkle_proof(&args_json))
+    }
+
+    fn zone_roots_range(&self, args_json: String) -> String {
+        reply(zone::roots_range(&args_json))
     }
 
     fn on_context_ready(&self, ctx: &RustModuleContext) {

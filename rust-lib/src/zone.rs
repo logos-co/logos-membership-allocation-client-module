@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use paymaster_wire::canonical_account;
 use rln_zone_query::client::{query, Answer, Deadline, Node, QueryError, ServicePeer};
-use rln_zone_query::{Head, Proof, Query, Root, Status, MAX_WINDOW_SIZE, ROOTS_WINDOW, TREE_DEPTH};
+use rln_zone_query::{
+    Head, HistoricalRoot, Proof, Query, Root, Status, MAX_WINDOW_SIZE, ROOTS_WINDOW, TREE_DEPTH,
+};
 use serde_json::{json, Value};
 
 use crate::client::{bootstrap_peers, failed, invalid, multiaddrs, text};
@@ -135,6 +137,40 @@ pub fn merkle_proof(args_json: &str) -> Result<Value, Value> {
     ask(asked, Query::MerkleProof { leaf_index })
 }
 
+pub fn roots_range(args_json: &str) -> Result<Value, Value> {
+    let a = parse(args_json, "zone_roots_range")?;
+    let from_timestamp_ms = a
+        .get("fromTimestampMs")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("fromTimestampMs must be an unsigned integer (ms)"))?;
+    let to_timestamp_ms = a
+        .get("toTimestampMs")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("toTimestampMs must be an unsigned integer (ms)"))?;
+    if from_timestamp_ms > to_timestamp_ms {
+        return Err(invalid(
+            "fromTimestampMs must be less than or equal to toTimestampMs",
+        ));
+    }
+    let leading_window = match a.get("leadingWindow") {
+        None | Some(Value::Null) => ROOTS_WINDOW,
+        Some(w) => w
+            .as_u64()
+            .and_then(|w| u32::try_from(w).ok())
+            .filter(|w| *w <= MAX_WINDOW_SIZE)
+            .ok_or_else(|| invalid(format!("leadingWindow must be 0 to {MAX_WINDOW_SIZE}")))?,
+    };
+    let asked = asked(&a)?;
+    ask(
+        asked,
+        Query::RootsInRange {
+            from_timestamp_ms,
+            to_timestamp_ms,
+            leading_window,
+        },
+    )
+}
+
 fn ask(asked: Asked, question: Query) -> Result<Value, Value> {
     let answered = within(BUDGET, move || {
         let deadline = Deadline::after(QUERY_BUDGET);
@@ -183,7 +219,17 @@ fn reply(question: &Query, answer: Answer, remembered: bool) -> Result<Value, Va
     let ok = response.status == Status::Ok;
     let mut out = match (response.status, question) {
         (Status::Ok, Query::Roots { .. }) => {
-            json!({ "roots": response.roots.iter().map(root_json).collect::<Vec<_>>() })
+            json!({
+                "roots": response.roots.iter().map(root_json).collect::<Vec<_>>(),
+                "slashed_secrets": response.slashed_secrets.iter().map(hex::encode).collect::<Vec<_>>(),
+            })
+        }
+        (Status::Ok, Query::RootsInRange { .. }) => {
+            json!({
+                "roots": response.historical_roots.iter().map(historical_root_json).collect::<Vec<_>>(),
+                "truncated": response.truncated,
+                "slashed_secrets": response.slashed_secrets.iter().map(hex::encode).collect::<Vec<_>>(),
+            })
         }
         (Status::Ok, Query::MerkleProof { .. }) => {
             json!({ "proof": response.proof.as_ref().map(proof_json) })
@@ -222,6 +268,17 @@ fn root_json(r: &Root) -> Value {
         "root": hex::encode(r.root),
         "to_lez_block_id": r.to_lez_block_id,
         "has_removal": r.has_removal,
+    })
+}
+
+fn historical_root_json(r: &HistoricalRoot) -> Value {
+    json!({
+        "root": hex::encode(r.root),
+        "to_lez_block_id": r.to_lez_block_id,
+        "from_timestamp_ms": r.from_timestamp_ms,
+        "to_timestamp_ms": r.to_timestamp_ms,
+        "has_removal": r.has_removal,
+        "finalized": r.finalized,
     })
 }
 
@@ -328,6 +385,8 @@ mod tests {
 
     struct Zone {
         roots: Vec<ZoneRoot>,
+        historical_roots: Vec<HistoricalRoot>,
+        slashed_secrets: Vec<[u8; 32]>,
         proof: Result<Proof, SourceError>,
     }
 
@@ -339,6 +398,7 @@ mod tests {
         fn roots(&self, _window: u32) -> Result<ZoneRoots, SourceError> {
             Ok(ZoneRoots {
                 roots: self.roots.clone(),
+                slashed_secrets: self.slashed_secrets.clone(),
                 head: head(),
             })
         }
@@ -346,6 +406,21 @@ mod tests {
         fn merkle_proof(&self, _leaf_index: u64) -> Result<ZoneProof, SourceError> {
             self.proof.clone().map(|proof| ZoneProof {
                 proof,
+                head: head(),
+            })
+        }
+
+        fn roots_in_range(
+            &self,
+            _from_timestamp_ms: u64,
+            _to_timestamp_ms: u64,
+            _leading_window: u32,
+            _limit: u32,
+        ) -> Result<rln_zone_query::ZoneHistoricalRoots, SourceError> {
+            Ok(rln_zone_query::ZoneHistoricalRoots {
+                roots: self.historical_roots.clone(),
+                truncated: false,
+                slashed_secrets: self.slashed_secrets.clone(),
                 head: head(),
             })
         }
@@ -359,6 +434,25 @@ mod tests {
                 zone_root(7, Settlement::Finalized, true),
                 zone_root(6, Settlement::Finalized, false),
             ],
+            historical_roots: vec![
+                HistoricalRoot {
+                    root: [8; 32],
+                    to_lez_block_id: 8,
+                    from_timestamp_ms: 5_000,
+                    to_timestamp_ms: 10_000,
+                    has_removal: false,
+                    finalized: false,
+                },
+                HistoricalRoot {
+                    root: [7; 32],
+                    to_lez_block_id: 7,
+                    from_timestamp_ms: 2_000,
+                    to_timestamp_ms: 5_000,
+                    has_removal: true,
+                    finalized: true,
+                },
+            ],
+            slashed_secrets: Vec::new(),
             proof: Ok(path_of_5()),
         }
     }
@@ -366,6 +460,8 @@ mod tests {
     fn pending() -> Zone {
         Zone {
             roots: vec![zone_root(9, Settlement::Pending, false)],
+            historical_roots: Vec::new(),
+            slashed_secrets: Vec::new(),
             proof: Err(SourceError::NotReady(
                 "no batch carries the leaf yet".into(),
             )),
@@ -456,6 +552,7 @@ mod tests {
                     { "root": "08".repeat(32), "to_lez_block_id": 8, "has_removal": false },
                     { "root": "07".repeat(32), "to_lez_block_id": 7, "has_removal": true },
                 ],
+                "slashed_secrets": [],
                 "head": head_json_expected(),
                 "peer_id": "G",
                 "discovered": false,
@@ -814,5 +911,39 @@ mod tests {
         .unwrap_err();
         assert!(started.elapsed() < Duration::from_millis(400));
         assert_eq!(e, "no zone service answered within 50 ms");
+    }
+
+    #[test]
+    fn zone_roots_range_returns_historical_roots_and_slashed_secrets() {
+        let mut z = ready();
+        z.slashed_secrets = vec![[0xAB; 32]];
+        network(&[], vec![("G", z)]);
+        let got = roots_range(&args(&json!({
+            "fromTimestampMs": 3_000,
+            "toTimestampMs": 9_000,
+            "leadingWindow": 5,
+        })))
+        .unwrap();
+        assert_eq!(got["truncated"], false);
+        assert_eq!(got["slashed_secrets"], json!(["ab".repeat(32)]));
+        assert_eq!(got["roots"].as_array().unwrap().len(), 2);
+        assert_eq!(got["roots"][0]["root"], "08".repeat(32));
+        assert_eq!(got["roots"][1]["has_removal"], true);
+        assert_eq!(
+            sent(&requests()[0]).query,
+            Query::RootsInRange {
+                from_timestamp_ms: 3_000,
+                to_timestamp_ms: 9_000,
+                leading_window: 5,
+            }
+        );
+
+        let bad = roots_range(&args(&json!({
+            "fromTimestampMs": 9_000,
+            "toTimestampMs": 3_000,
+        })))
+        .unwrap_err();
+        assert_eq!(bad["kind"], "invalid_request");
+        lp::fake::clear();
     }
 }
