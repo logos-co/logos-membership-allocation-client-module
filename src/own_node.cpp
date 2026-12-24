@@ -31,11 +31,13 @@ constexpr int64_t kReadMaxBytes = 1 << 20;
 // nim-libp2p keeps every connection it opens until something closes it. One service
 // discovery lookup asks up to Default_K_lookup peers in each of Default_M_buckets
 // buckets, and Kademlia's join reaches its DefaultReplication closest peers: the
-// connection limit fits one of each, the bootstrap peers and one request, and
-// close_idle() closes what lookups leave behind.
+// connection limit fits one of each, the bootstrap peers and one request (two
+// connections when dialing over /p2p-circuit: the relay peer plus the destination),
+// and close_idle() closes what lookups leave behind.
 constexpr int64_t kLookupBuckets = 16;
 constexpr int64_t kLookupPeersPerBucket = 5;
 constexpr int64_t kKadReplication = 20;
+constexpr int64_t kRequestConnections = 2;
 constexpr char kSlotsTaken[] = "connections limit reached";
 constexpr char kLoopbackListen[] = "/ip4/127.0.0.1/tcp/0";
 constexpr char kAlphabet[] =
@@ -153,6 +155,22 @@ std::vector<NimFfiStr> borrowed(const std::vector<std::string>& in) {
     out.reserve(in.size());
     for (const auto& s : in) out.push_back(nimffi_str(s.c_str()));
     return out;
+}
+
+// Extracts <relay> from /.../p2p/<relay>/p2p-circuit(/...) so close_idle() does
+// not drop the relay connection while a relayed request is in flight.
+std::string relay_peer_id(const std::string& addr) {
+    static constexpr char kCircuit[] = "/p2p-circuit";
+    static constexpr size_t kCircuitLen = sizeof(kCircuit) - 1;
+    const size_t circuit = addr.find(kCircuit);
+    if (circuit == std::string::npos) return {};
+    const size_t after = circuit + kCircuitLen;
+    if (after < addr.size() && addr[after] != '/') return {};
+    const size_t p2p = addr.rfind("/p2p/", circuit);
+    if (p2p == std::string::npos) return {};
+    const size_t start = p2p + 5;
+    if (start >= circuit || addr.find('/', start) != circuit) return {};
+    return addr.substr(start, circuit - start);
 }
 
 NimFfiBytes borrowed(const std::vector<uint8_t>& in) {
@@ -314,8 +332,9 @@ public:
         cfg.bootstrapNodes = LibP2PSeq_BootstrapNode{nodes.data(), nodes.size()};
         cfg.privKey = borrowed(key);
         cfg.maxConnections = kLookupBuckets * kLookupPeersPerBucket + kKadReplication +
-                             static_cast<int64_t>(nodes.size()) + 1;
+                             static_cast<int64_t>(nodes.size()) + kRequestConnections;
         cfg.maxConnsPerPeer = 1;
+        cfg.circuitRelayClient = true;
         cfg.natExplicitIp = nimffi_str("");
 
         Reply reply = await("libp2p_ctx_create failed", kCreateWaitMs, [&](Promise* p) {
@@ -476,7 +495,13 @@ public:
                                            addr_views.size()};
         to_dial.forceDial = false;
         to_dial.timeoutMs = timeout_ms;
-        const Asking asking(*this, peer_id);
+        std::vector<std::string> pinned_peers;
+        pinned_peers.push_back(peer_id);
+        for (const auto& addr : multiaddrs) {
+            std::string relay = relay_peer_id(addr);
+            if (!relay.empty()) pinned_peers.push_back(std::move(relay));
+        }
+        const Asking asking(*this, std::move(pinned_peers));
         const auto dial = [&] {
             return with_context("Failed to dial", timeout_ms + kWaitSlackMs,
                                 [&](LibP2PCtx* ctx, Promise* p) {
@@ -531,23 +556,28 @@ public:
     }
 
 private:
-    // A peer a request is talking to: close_idle() leaves its connection alone.
+    // Peers a request is talking to (target + any /p2p-circuit relay): close_idle()
+    // leaves their connections alone.
     class Asking {
     public:
-        Asking(OwnNode& node, std::string peer) : m_node(node), m_peer(std::move(peer)) {
+        Asking(OwnNode& node, std::vector<std::string> peers)
+            : m_node(node), m_peers(std::move(peers)) {
             std::lock_guard<std::mutex> keeping(m_node.m_keep_lock);
-            m_node.m_asking.insert(m_peer);
+            for (const auto& peer : m_peers) m_node.m_asking.insert(peer);
         }
         ~Asking() {
             std::lock_guard<std::mutex> keeping(m_node.m_keep_lock);
-            m_node.m_asking.erase(m_node.m_asking.find(m_peer));
+            for (const auto& peer : m_peers) {
+                const auto it = m_node.m_asking.find(peer);
+                if (it != m_node.m_asking.end()) m_node.m_asking.erase(it);
+            }
         }
         Asking(const Asking&) = delete;
         Asking& operator=(const Asking&) = delete;
 
     private:
         OwnNode& m_node;
-        std::string m_peer;
+        std::vector<std::string> m_peers;
     };
 
     bool kept(const std::string& peer) {
