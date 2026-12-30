@@ -21,8 +21,9 @@ pub trait MembershipAllocationClientModule: Send + Sync + 'static {
     /// (`/…/p2p/<peerId>` multiaddrs) are peers
     /// of the DHT the allocators advertise on. This module asks through a
     /// libp2p node of its own, never through libp2p_module: it listens on
-    /// loopback only, runs service discovery as a client, keeps one stored
-    /// key (see peer_id) and stays up for the life of the process.
+    /// loopback only, runs service discovery as a client, uses an ephemeral
+    /// identity per process start (see peer_id) and stays up for the life of
+    /// the process.
     /// The node is brought up on the given peers; with none, discovery is
     /// unavailable and only a configured allocator is asked.
     /// authType names the auth vector: any type the target
@@ -47,6 +48,35 @@ pub trait MembershipAllocationClientModule: Send + Sync + 'static {
     /// allocatorPeerId and discovered name the allocator whose own reply ended
     /// the request.
     fn request(&self, args_json: String) -> String;
+    /// Non-blocking first phase of two-phase membership allocation. Accepts the
+    /// same arguments as `request` and uses a short (15 s) stream to authenticate
+    /// and enqueue the registration on an allocator without holding a libp2p
+    /// stream open across on-chain confirmation.
+    /// → `{status: "accepted", jobId, id_commitment, config_account?,
+    ///  allocatorPeerId, addrs, discovered, pollAfterMs, stage?, txHash?}`
+    /// when admitted to the allocator's durable job queue, or
+    /// `{status: "granted", leaf_index, id_commitment, config_account,
+    ///  allocatorPeerId, discovered, tx_hash?}` when already settled.
+    /// Failures carry the same `{kind, error, reason?, allocatorPeerId?,
+    /// discovered?, unconfirmed?, discovery?}` shape as `request` (rotating
+    /// across candidates on `no_provider`, `refused`, or `not_submitted`
+    /// including `reason: "queue_full"`).
+    fn submit(&self, args_json: String) -> String;
+    /// Non-blocking stateless second phase of two-phase membership allocation.
+    /// Polls the allocator that accepted `submit` using a short (10 s) stream
+    /// without re-producing auth credentials. Args
+    /// `{identityCommitment, allocatorPeerId, allocatorMultiaddrs? | addrs? |
+    ///  allocatorMultiaddr?, jobId?, config?, rate?, discovered?,
+    ///  bootstrapPeers?}`
+    /// → `{status: "accepted", jobId, id_commitment, config_account?,
+    ///  allocatorPeerId, discovered, pollAfterMs, stage?, txHash?}` while
+    /// queued/submitting/submitted, or
+    /// `{status: "granted", leaf_index, id_commitment, config_account,
+    ///  allocatorPeerId, discovered, tx_hash?}` once confirmed on chain.
+    /// Failures use the same `{kind, error, reason?, allocatorPeerId?,
+    /// discovered?, unconfirmed?}` envelope (`kind: "not_submitted"` when the
+    /// job failed before broadcast or `reason: "unknown_job"`).
+    fn status(&self, args_json: String) -> String;
     /// The allocators currently advertising a (registry, authType) pair
     /// through libp2p service discovery. Args
     /// `{config, authType?, bootstrapPeers?}` (bootstrapPeers as in request)
@@ -55,12 +85,9 @@ pub trait MembershipAllocationClientModule: Send + Sync + 'static {
     /// peer within 20 s (`joined` false); `peers` is its outbound peer count.
     /// A node that cannot discover answers `{kind: "no_provider", error}`.
     fn discover(&self, args_json: String) -> String;
-    /// The peer id of the node this module asks allocators through, the
-    /// identity an allocator sees for the `peer-any` and `peer-allowlist`
-    /// auth types → `{peerId}`. It stays the same across restarts while the
-    /// key file `allocation_node.key` in this module's persistence directory
-    /// is kept; a host that gives the module no persistence path gets a new
-    /// id at every start. A failure is `{kind: "failed", error}`.
+    /// The ephemeral peer id of the node this module asks allocators through
+    /// for the life of the current process → `{peerId}`. A new identity is
+    /// generated at every process start. A failure is `{kind: "failed", error}`.
     fn peer_id(&self) -> String;
     /// The newest valid roots of a registry's membership tree, asked of an
     /// RLN zone service (`/logos/rln/zone-query/1.0.0`) through the node of
@@ -157,6 +184,14 @@ impl MembershipAllocationClientModule for AllocationClient {
         reply(client::request(&args_json))
     }
 
+    fn submit(&self, args_json: String) -> String {
+        reply(client::submit(&args_json))
+    }
+
+    fn status(&self, args_json: String) -> String {
+        reply(client::status(&args_json))
+    }
+
     fn discover(&self, args_json: String) -> String {
         reply(client::discover(&args_json))
     }
@@ -173,11 +208,9 @@ impl MembershipAllocationClientModule for AllocationClient {
         reply(zone::merkle_proof(&args_json))
     }
 
-    fn on_context_ready(&self, ctx: &RustModuleContext) {
-        // Switch to lp::init_concurrent_as("membership_allocation_client_module", &[])
-        // once logos-membership-allocation-crates@feat/zone-query is pushed and pinned.
-        lp::init_concurrent(&[]);
-        node::install(&ctx.instance_persistence_path);
+    fn on_context_ready(&self, _ctx: &RustModuleContext) {
+        lp::init_concurrent_as("membership_allocation_client_module", &[]);
+        node::install();
     }
 }
 
