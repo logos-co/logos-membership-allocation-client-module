@@ -948,4 +948,65 @@ mod tests {
         );
         lp::fake::clear();
     }
+
+    #[test]
+    fn circuit_relay_multiaddrs_are_forwarded_verbatim_to_protocol_request() {
+        let relayed_full = "/ip4/203.0.113.1/tcp/4001/p2p/16Uiu2Relay/p2p-circuit/p2p/16Uiu2Gifter";
+        let relayed_dns = "/dns4/relay.example/tcp/4001/p2p/16Uiu2Relay/p2p-circuit";
+
+        assert_eq!(
+            multiaddrs(&json!({ "addrs": [relayed_full, relayed_dns] }), "addrs").unwrap(),
+            Some(vec![relayed_full.to_owned(), relayed_dns.to_owned()])
+        );
+
+        let data = service_data(&[(registry().as_str(), "peer-any")]).unwrap();
+        let records = json!([{
+            "peerId": "16Uiu2Gifter",
+            "seqNo": 1,
+            "addrs": [relayed_full, relayed_dns],
+            "services": [{ "id": CODEC, "data": b64(data.as_bytes()) }],
+        }]);
+
+        scripted(1, records.clone(), granting);
+        let found = discover(
+            &json!({ "config": registry(), "authType": "peer-any", "bootstrapPeers": [PEER] })
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            found["candidates"],
+            json!([{ "peerId": "16Uiu2Gifter", "addrs": [relayed_full, relayed_dns] }])
+        );
+
+        scripted(1, records, granting);
+        let granted = request(&discovering(&json!({
+            "authType": "peer-any",
+            "candidates": found["candidates"],
+        })))
+        .unwrap();
+        assert_eq!(granted["allocatorPeerId"], "16Uiu2Gifter");
+        assert_eq!(granted["discovered"], true);
+        let pr_call = lp::fake::calls()
+            .into_iter()
+            .find(|(m, _)| m == "protocolRequest")
+            .unwrap();
+        let pr: Value = serde_json::from_str(pr_call.1[0].as_str().unwrap()).unwrap();
+        assert_eq!(pr["peerId"], "16Uiu2Gifter");
+        assert_eq!(pr["multiaddrs"], json!([relayed_full, relayed_dns]));
+
+        scripted(1, json!([]), granting);
+        let granted = request(&args(&json!({
+            "allocatorPeerId": "16Uiu2Gifter",
+            "allocatorMultiaddr": relayed_full,
+        })))
+        .unwrap();
+        assert_eq!(granted["allocatorPeerId"], "16Uiu2Gifter");
+        let pr_call = lp::fake::calls()
+            .into_iter()
+            .find(|(m, _)| m == "protocolRequest")
+            .unwrap();
+        let pr: Value = serde_json::from_str(pr_call.1[0].as_str().unwrap()).unwrap();
+        assert_eq!(pr["multiaddrs"], json!([relayed_full]));
+        lp::fake::clear();
+    }
 }
