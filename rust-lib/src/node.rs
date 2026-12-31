@@ -1,19 +1,12 @@
-use std::fs;
-use std::io::{ErrorKind, Write as _};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
-
-const KEY_FILE: &str = "allocation_node.key";
-const KEY_FILE_BEING_WRITTEN: &str = "allocation_node.key.tmp";
 
 // The last argument is how long the caller waits, in ms; 0 leaves it to the shim.
 pub type Shim = Arc<dyn Fn(&str, &Value, i32) -> Result<Value, String> + Send + Sync>;
 
 pub struct Keeper {
     shim: Shim,
-    key_dir: Option<PathBuf>,
     // The bootstrap nodes of the node that is up. Once up it stays up for the life of
     // the process: on a populated DHT nim-libp2p does not finish stopping it, and the
     // half-stopped node keeps its connections; a new node of its id then reaches nobody.
@@ -23,28 +16,6 @@ pub struct Keeper {
 
 fn lock(keeper: &Mutex<Keeper>) -> MutexGuard<'_, Keeper> {
     keeper.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn is_key(text: &str) -> bool {
-    hex::decode(text).is_ok_and(|bytes| !bytes.is_empty())
-}
-
-fn store_key(path: &Path, key: &str) -> Result<(), String> {
-    let told = |e: std::io::Error| format!("{}: {e}", path.display());
-    let dir = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir).map_err(told)?;
-    let being_written = dir.join(KEY_FILE_BEING_WRITTEN);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&being_written).map_err(told)?;
-    file.write_all(key.as_bytes()).map_err(told)?;
-    file.sync_all().map_err(told)?;
-    fs::rename(&being_written, path).map_err(told)
 }
 
 fn wanted_nodes(args: &Value) -> Result<Vec<Value>, String> {
@@ -63,40 +34,16 @@ fn wanted_nodes(args: &Value) -> Result<Vec<Value>, String> {
 }
 
 impl Keeper {
-    pub fn new(shim: Shim, key_dir: Option<PathBuf>) -> Self {
+    pub fn new(shim: Shim) -> Self {
         Keeper {
             shim,
-            key_dir,
             live: None,
             calls_in_flight: 0,
         }
     }
 
-    fn key(&self) -> Result<Option<String>, String> {
-        let Some(dir) = &self.key_dir else {
-            return Ok(None);
-        };
-        let path = dir.join(KEY_FILE);
-        match fs::read_to_string(&path) {
-            Ok(text) if is_key(text.trim()) => return Ok(Some(text.trim().to_owned())),
-            Ok(_) => return Err(format!("{}: not a hex key", path.display())),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        }
-        let key = (self.shim)("newPrivateKey", &json!([]), 0)?
-            .as_str()
-            .filter(|k| is_key(k))
-            .map(str::to_owned)
-            .ok_or("newPrivateKey: not a hex key")?;
-        store_key(&path, &key)?;
-        Ok(Some(key))
-    }
-
     fn spawn(&mut self, bootstrap_nodes: Vec<Value>) -> Result<Value, String> {
-        let mut config = json!({ "bootstrapNodes": bootstrap_nodes });
-        if let Some(key) = self.key()? {
-            config["privKey"] = json!(key);
-        }
+        let config = json!({ "bootstrapNodes": bootstrap_nodes });
         match (self.shim)("createNode", &json!([config.to_string()]), 0) {
             Ok(_) => {}
             Err(e) if e.contains("already created") => {}
@@ -159,7 +106,6 @@ pub fn call(
 #[cfg(not(test))]
 mod own {
     use std::ffi::{c_char, CStr, CString};
-    use std::path::PathBuf;
     use std::sync::{Arc, Mutex, OnceLock};
 
     use serde_json::Value;
@@ -220,17 +166,8 @@ mod own {
         }
     }
 
-    pub fn install(persistence_path: &str) {
-        let key_dir = (!persistence_path.is_empty()).then(|| PathBuf::from(persistence_path));
-        if key_dir.is_none() {
-            eprintln!(
-                "membership_allocation_client: host provided no instance_persistence_path — the allocation node takes a new peer id at every start"
-            );
-        }
-        if KEEPER
-            .set(Mutex::new(Keeper::new(Arc::new(shim), key_dir)))
-            .is_err()
-        {
+    pub fn install() {
+        if KEEPER.set(Mutex::new(Keeper::new(Arc::new(shim)))).is_err() {
             return;
         }
         lp::set_node(through_keeper);
@@ -241,7 +178,7 @@ mod own {
 pub use own::install;
 
 #[cfg(test)]
-pub fn install(_persistence_path: &str) {}
+pub fn install() {}
 
 #[cfg(test)]
 mod tests {
@@ -251,11 +188,11 @@ mod tests {
 
     type Calls = Arc<StdMutex<Vec<(String, Value, i32)>>>;
 
-    fn recording(key_dir: Option<PathBuf>) -> (Mutex<Keeper>, Calls) {
-        recording_with(key_dir, false)
+    fn recording() -> (Mutex<Keeper>, Calls) {
+        recording_with(false)
     }
 
-    fn recording_with(key_dir: Option<PathBuf>, teardown_fails: bool) -> (Mutex<Keeper>, Calls) {
+    fn recording_with(teardown_fails: bool) -> (Mutex<Keeper>, Calls) {
         let calls = Arc::new(StdMutex::new(Vec::new()));
         let seen = Arc::clone(&calls);
         let shim: Shim = Arc::new(move |method, args, wait_ms| {
@@ -263,14 +200,13 @@ mod tests {
                 .unwrap()
                 .push((method.to_owned(), args.clone(), wait_ms));
             match method {
-                "newPrivateKey" => Ok(json!("0a0b0c")),
                 "destroyNode" if teardown_fails => {
                     Err("destroyNode: libp2p_ctx_destroy failed (rc=1)".to_owned())
                 }
                 _ => Ok(Value::Null),
             }
         });
-        (Mutex::new(Keeper::new(shim, key_dir)), calls)
+        (Mutex::new(Keeper::new(shim)), calls)
     }
 
     fn methods(calls: &StdMutex<Vec<(String, Value, i32)>>) -> Vec<String> {
@@ -300,16 +236,9 @@ mod tests {
         )
     }
 
-    fn scratch(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("allocation-node-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
-    }
-
     #[test]
-    fn a_node_is_created_once_and_recreated_only_for_a_peer_it_lacks() {
-        let (keeper, calls) = recording(None);
+    fn a_node_is_created_once_with_ephemeral_identity_and_recreated_only_for_a_peer_it_lacks() {
+        let (keeper, calls) = recording();
         create_with(&keeper, &["A"]).unwrap();
         create_with(&keeper, &["A"]).unwrap();
         assert_eq!(methods(&calls), ["createNode"]);
@@ -318,6 +247,7 @@ mod tests {
         create_with(&keeper, &["B", "A"]).unwrap();
         assert_eq!(methods(&calls), ["createNode", "destroyNode", "createNode"]);
         let recreated = config_of(&calls, 2);
+        assert_eq!(recreated.get("privKey"), None);
         let peers: Vec<&str> = recreated["bootstrapNodes"]
             .as_array()
             .unwrap()
@@ -328,39 +258,8 @@ mod tests {
     }
 
     #[test]
-    fn the_key_is_made_once_and_kept_private() {
-        let dir = scratch("key");
-        let (keeper, calls) = recording(Some(dir.clone()));
-        create_with(&keeper, &["A"]).unwrap();
-        assert_eq!(methods(&calls), ["newPrivateKey", "createNode"]);
-        assert_eq!(config_of(&calls, 1)["privKey"], "0a0b0c");
-        assert_eq!(fs::read_to_string(dir.join(KEY_FILE)).unwrap(), "0a0b0c");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = fs::metadata(dir.join(KEY_FILE))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-
-        let (again, later) = recording(Some(dir.clone()));
-        create_with(&again, &["A"]).unwrap();
-        assert_eq!(methods(&later), ["createNode"]);
-        assert_eq!(config_of(&later, 0)["privKey"], "0a0b0c");
-
-        fs::write(dir.join(KEY_FILE), "not hex").unwrap();
-        let (spoiled, none) = recording(Some(dir.clone()));
-        let e = create_with(&spoiled, &["A"]).unwrap_err();
-        assert!(e.contains("not a hex key"), "{e}");
-        assert!(methods(&none).is_empty());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn a_node_is_kept_between_calls_and_not_recreated_under_one() {
-        let (keeper, calls) = recording(None);
+        let (keeper, calls) = recording();
         create_with(&keeper, &["A"]).unwrap();
         for _ in 0..2 {
             call(&keeper, "discoLookup", &json!(["s", ""]), 0).unwrap();
@@ -396,7 +295,7 @@ mod tests {
             }
             Ok(Value::Null)
         });
-        let keeper = Arc::new(Mutex::new(Keeper::new(shim, None)));
+        let keeper = Arc::new(Mutex::new(Keeper::new(shim)));
         create_with(&keeper, &["A"]).unwrap();
 
         let walking = {
@@ -418,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_node_whose_teardown_failed_is_created_again() {
-        let (keeper, calls) = recording_with(None, true);
+        let (keeper, calls) = recording_with(true);
         create_with(&keeper, &["A"]).unwrap();
         create_with(&keeper, &["A", "B"]).unwrap();
         create_with(&keeper, &["A", "B"]).unwrap();
@@ -427,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_call_reaches_the_node_with_its_callers_wait() {
-        let (keeper, calls) = recording(None);
+        let (keeper, calls) = recording();
         create_with(&keeper, &["A"]).unwrap();
         call(&keeper, "discoLookup", &json!(["s", ""]), 30_000).unwrap();
         let waits: Vec<(String, i32)> = calls

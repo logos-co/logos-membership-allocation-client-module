@@ -102,11 +102,36 @@ pub fn peer_id() -> Result<Value, Value> {
     }
 }
 
-pub fn request(args_json: &str) -> Result<Value, Value> {
+struct PreparedSubmit {
+    commitment_hex: String,
+    commitment_bytes: [u8; COMMITMENT_LEN],
+    discover: bool,
+    configured: Option<(String, String)>,
+    peers: Vec<String>,
+    found: Option<Vec<engine::Candidate>>,
+    req: SponsorRequest,
+}
+
+fn parse_commitment(a: &Value, verb: &str) -> Result<(String, [u8; COMMITMENT_LEN]), Value> {
+    let commitment_hex = text(a, "identityCommitment")
+        .ok_or_else(|| invalid(format!("{verb} needs identityCommitment")))?
+        .trim_start_matches("0x")
+        .to_lowercase();
+    let commitment = hex::decode(&commitment_hex)
+        .map_err(|e| invalid(format!("identityCommitment hex: {e}")))?;
+    if let Some(why) = commitment_refusal(&commitment) {
+        return Err(invalid(why));
+    }
+    let mut commitment_bytes = [0u8; COMMITMENT_LEN];
+    commitment_bytes.copy_from_slice(&commitment);
+    Ok((commitment_hex, commitment_bytes))
+}
+
+fn prepare_submit(args_json: &str, verb: &str) -> Result<PreparedSubmit, Value> {
     let a: Value =
-        serde_json::from_str(args_json).map_err(|e| invalid(format!("request args: {e}")))?;
+        serde_json::from_str(args_json).map_err(|e| invalid(format!("{verb} args: {e}")))?;
     let configured = match (text(&a, "allocatorPeerId"), text(&a, "allocatorMultiaddr")) {
-        (Some(p), Some(m)) => Some((p, m)),
+        (Some(p), Some(m)) => Some((p.to_owned(), m.to_owned())),
         (None, None) => None,
         _ => {
             return Err(invalid(
@@ -120,9 +145,9 @@ pub fn request(args_json: &str) -> Result<Value, Value> {
         Some(_) => return Err(invalid("discover must be a boolean")),
     };
     if !discover && configured.is_none() {
-        return Err(invalid(
-            "request needs discover or allocatorPeerId+allocatorMultiaddr",
-        ));
+        return Err(invalid(format!(
+            "{verb} needs discover or allocatorPeerId+allocatorMultiaddr"
+        )));
     }
     let found = match a.get("candidates") {
         None | Some(Value::Null) => None,
@@ -156,17 +181,7 @@ pub fn request(args_json: &str) -> Result<Value, Value> {
         ));
     }
 
-    let commitment_hex = text(&a, "identityCommitment")
-        .ok_or_else(|| invalid("request needs identityCommitment"))?
-        .trim_start_matches("0x")
-        .to_lowercase();
-    let commitment = hex::decode(&commitment_hex)
-        .map_err(|e| invalid(format!("identityCommitment hex: {e}")))?;
-    if let Some(why) = commitment_refusal(&commitment) {
-        return Err(invalid(why));
-    }
-    let mut commitment_bytes = [0u8; COMMITMENT_LEN];
-    commitment_bytes.copy_from_slice(&commitment);
+    let (commitment_hex, commitment_bytes) = parse_commitment(&a, verb)?;
     let rate = a.get("rate").and_then(Value::as_u64).filter(|r| *r > 0);
 
     let mut req = SponsorRequest {
@@ -176,6 +191,8 @@ pub fn request(args_json: &str) -> Result<Value, Value> {
         action_kind: ACTION_KIND.to_owned(),
         action: action::encode(&commitment_bytes, rate),
         scope: registry,
+        async_submit: true,
+        query_job_id: None,
     };
     let (auth_type, auth_payload) = engine::auth_payload(&a, AUTH_DOMAIN, &req.action_digest())
         .map_err(|e| {
@@ -188,22 +205,157 @@ pub fn request(args_json: &str) -> Result<Value, Value> {
     req.authentication_type = auth_type.as_bytes().to_vec();
     req.authentication_payload = auth_payload;
 
-    let route = Route {
+    Ok(PreparedSubmit {
+        commitment_hex,
+        commitment_bytes,
         discover,
         configured,
-        spread: commitment_bytes[0] as usize,
-        bootstrap_peers: &peers,
-        found: found.as_deref(),
+        peers,
+        found,
+        req,
+    })
+}
+
+fn annotate_accepted(mut out: Value, commitment_hex: &str, scope: Option<&str>) -> Value {
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("id_commitment".to_owned(), json!(commitment_hex));
+        if let Some(reg) = scope {
+            obj.insert("config_account".to_owned(), json!(reg));
+        }
+    }
+    out
+}
+
+pub fn request(args_json: &str) -> Result<Value, Value> {
+    let prepared = prepare_submit(args_json, "request")?;
+    let configured = prepared
+        .configured
+        .as_ref()
+        .map(|(p, m)| (p.as_str(), m.as_str()));
+    let route = Route {
+        discover: prepared.discover,
+        configured,
+        spread: prepared.commitment_bytes[0] as usize,
+        bootstrap_peers: &prepared.peers,
+        found: prepared.found.as_deref(),
     };
     engine::request(
+        &Membership {
+            commitment_hex: &prepared.commitment_hex,
+            registry: prepared.req.scope.as_deref(),
+        },
+        &route,
+        &prepared.req,
+    )
+    .map_err(|f| f.json(PEER_KEY))
+}
+
+pub fn submit(args_json: &str) -> Result<Value, Value> {
+    let prepared = prepare_submit(args_json, "submit")?;
+    let configured = prepared
+        .configured
+        .as_ref()
+        .map(|(p, m)| (p.as_str(), m.as_str()));
+    let route = Route {
+        discover: prepared.discover,
+        configured,
+        spread: prepared.commitment_bytes[0] as usize,
+        bootstrap_peers: &prepared.peers,
+        found: prepared.found.as_deref(),
+    };
+    let outcome = engine::submit(
+        &Membership {
+            commitment_hex: &prepared.commitment_hex,
+            registry: prepared.req.scope.as_deref(),
+        },
+        &route,
+        &prepared.req,
+    )
+    .map_err(|f| f.json(PEER_KEY))?;
+    Ok(match outcome {
+        engine::Submission::Granted(_) => outcome.into_json(PEER_KEY),
+        engine::Submission::Accepted(_) => annotate_accepted(
+            outcome.into_json(PEER_KEY),
+            &prepared.commitment_hex,
+            prepared.req.scope.as_deref(),
+        ),
+    })
+}
+
+fn status_addrs(a: &Value) -> Result<Vec<String>, Value> {
+    if let Some(addrs) = multiaddrs(a, "allocatorMultiaddrs")? {
+        if addrs.is_empty() {
+            return Err(invalid("allocatorMultiaddrs must not be empty"));
+        }
+        return Ok(addrs);
+    }
+    if let Some(addrs) = multiaddrs(a, "addrs")? {
+        if addrs.is_empty() {
+            return Err(invalid("addrs must not be empty"));
+        }
+        return Ok(addrs);
+    }
+    if let Some(single) = text(a, "allocatorMultiaddr") {
+        return Ok(vec![single.to_owned()]);
+    }
+    Err(invalid(
+        "status needs allocatorMultiaddrs (or addrs / allocatorMultiaddr)",
+    ))
+}
+
+pub fn status(args_json: &str) -> Result<Value, Value> {
+    let a: Value =
+        serde_json::from_str(args_json).map_err(|e| invalid(format!("status args: {e}")))?;
+    let peer_id =
+        text(&a, "allocatorPeerId").ok_or_else(|| invalid("status needs allocatorPeerId"))?;
+    let addrs = status_addrs(&a)?;
+    let discovered = match a.get("discovered") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(invalid("discovered must be a boolean")),
+    };
+    let peers = bootstrap_peers(&a)?;
+    let registry = match text(&a, "config") {
+        Some(c) => Some(canonical_account(c).map_err(|e| invalid(format!("config: {e}")))?),
+        None => None,
+    };
+    let (commitment_hex, commitment_bytes) = parse_commitment(&a, "status")?;
+    let rate = a.get("rate").and_then(Value::as_u64).filter(|r| *r > 0);
+    let req = SponsorRequest {
+        request_id: format!("status-{}", &commitment_hex[..16]),
+        authentication_type: Vec::new(),
+        authentication_payload: Vec::new(),
+        action_kind: ACTION_KIND.to_owned(),
+        action: action::encode(&commitment_bytes, rate),
+        scope: registry,
+        async_submit: false,
+        query_job_id: None,
+    };
+    let job_id = match text(&a, "jobId") {
+        Some(j) => j.to_owned(),
+        None => req.job_id(),
+    };
+    let outcome = engine::query_status(
         &Membership {
             commitment_hex: &commitment_hex,
             registry: req.scope.as_deref(),
         },
-        &route,
+        peer_id,
+        &addrs,
+        discovered,
+        &peers,
         &req,
+        &job_id,
     )
-    .map_err(|f| f.json(PEER_KEY))
+    .map_err(|f| f.json(PEER_KEY))?;
+    Ok(match outcome {
+        engine::JobStatus::Granted(_) => outcome.into_json(PEER_KEY, peer_id, discovered),
+        engine::JobStatus::Accepted(_) => annotate_accepted(
+            outcome.into_json(PEER_KEY, peer_id, discovered),
+            &commitment_hex,
+            req.scope.as_deref(),
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -293,6 +445,7 @@ mod tests {
             message: message.map(str::to_owned),
             result: None,
             code: None,
+            ..Default::default()
         }
     }
 
@@ -669,6 +822,129 @@ mod tests {
             discover(&json!({ "config": registry(), "bootstrapPeers": [PEER] }).to_string())
                 .unwrap()["candidates"],
             json!([])
+        );
+        lp::fake::clear();
+    }
+
+    #[test]
+    fn submit_and_status_drive_two_phase_allocation_without_reproducing_auth() {
+        let polls = std::sync::atomic::AtomicUsize::new(0);
+        let auth_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let auth_calls_cb = std::sync::Arc::clone(&auth_calls);
+
+        lp::fake::install(Box::new(move |_, method, a| match method {
+            "createNode" | "start" | "discoRegisterInterest" => Ok(json!(true)),
+            "connectedPeers" => Ok(json!(["P0"])),
+            "discoLookup" => Ok(advertising("A", "t")),
+            auth_vector::PRODUCE_METHOD => {
+                auth_calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(json!({ "payload_hex": "c0de" }))
+            }
+            "protocolRequest" => {
+                let pr: Value = serde_json::from_str(a[0].as_str().unwrap()).unwrap();
+                let frame = lp::b64_decode(pr["requestB64"].as_str().unwrap()).unwrap();
+                let req = SponsorRequest::decode(&frame).unwrap();
+                let resp = if let Some(job_id) = req.query_job_id.clone() {
+                    assert!(req.authentication_type.is_empty());
+                    assert!(req.authentication_payload.is_empty());
+                    let n = polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        SponsorResponse {
+                            request_id: req.request_id,
+                            status: Status::Accepted,
+                            job_id: Some(job_id),
+                            poll_after_ms: Some(1_500),
+                            stage: Some("submitted".into()),
+                            tx_hash: Some("deadbeef".into()),
+                            ..Default::default()
+                        }
+                    } else {
+                        SponsorResponse {
+                            result: Some(
+                                Grant {
+                                    leaf_index: 9,
+                                    tx_hash: "deadbeef".into(),
+                                    registry: registry(),
+                                }
+                                .encode(),
+                            ),
+                            ..reply(&req, Status::Granted, None)
+                        }
+                    }
+                } else {
+                    assert!(req.async_submit);
+                    assert_eq!(req.authentication_payload, [0xc0, 0xde]);
+                    SponsorResponse {
+                        request_id: req.request_id.clone(),
+                        status: Status::Accepted,
+                        job_id: Some(req.job_id()),
+                        poll_after_ms: Some(2_000),
+                        stage: Some("queued".into()),
+                        ..Default::default()
+                    }
+                };
+                Ok(json!({ "responseB64": b64(&resp.encode()) }))
+            }
+            m => Err(format!("unscripted {m}")),
+        }));
+
+        let submitted = submit(&discovering(&json!({
+            "authType": "t",
+            "authProvider": "signer",
+        })))
+        .unwrap();
+        assert_eq!(submitted["status"], "accepted");
+        assert_eq!(submitted["allocatorPeerId"], "A");
+        assert_eq!(submitted["discovered"], true);
+        assert_eq!(submitted["id_commitment"], canonical());
+        assert_eq!(submitted["config_account"], registry());
+        assert_eq!(submitted["stage"], "queued");
+        assert_eq!(auth_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let status_args = json!({
+            "identityCommitment": canonical(),
+            "config": registry(),
+            "jobId": submitted["jobId"],
+            "allocatorPeerId": submitted["allocatorPeerId"],
+            "addrs": submitted["addrs"],
+            "discovered": submitted["discovered"],
+            "bootstrapPeers": [PEER],
+        })
+        .to_string();
+
+        let first = status(&status_args).unwrap();
+        assert_eq!(first["status"], "accepted");
+        assert_eq!(first["stage"], "submitted");
+        assert_eq!(first["txHash"], "deadbeef");
+        assert_eq!(first["pollAfterMs"], 1_500);
+
+        let second = status(&status_args).unwrap();
+        assert_eq!(
+            second,
+            json!({
+                "status": "granted",
+                "leaf_index": 9,
+                "id_commitment": canonical(),
+                "config_account": registry(),
+                "tx_hash": "deadbeef",
+                "allocatorPeerId": "A",
+                "discovered": true,
+            })
+        );
+        assert_eq!(auth_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        assert_eq!(
+            status(r#"{"identityCommitment":"00"}"#).unwrap_err()["kind"],
+            "invalid_request"
+        );
+        assert_eq!(
+            status(&json!({
+                "identityCommitment": canonical(),
+                "allocatorPeerId": "A",
+                "addrs": [],
+            }).to_string())
+            .unwrap_err()["kind"],
+            "invalid_request"
         );
         lp::fake::clear();
     }
